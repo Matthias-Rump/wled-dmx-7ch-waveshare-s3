@@ -1,0 +1,148 @@
+From 2f68308c40221b3853e90a09932cd205907327d7 Mon Sep 17 00:00:00 2001
+From: DJ-Tisch <dj-tisch@example.invalid>
+Date: Thu, 17 Dec 2026 12:13:22 +0100
+Subject: [PATCH 5/5] AudioReactive: add ES7210 microphone ADC (dmType 7)
+
+The ES7210 4-channel mic ADC (e.g. Waveshare ESP32-S3-RS485-WLED,
+ESP32-S3-AUDIO-Board) needs I2C setup before it delivers I2S data.
+ES7210Source starts I2S (ESP as master, MCLK = 256*fs), then configures
+the ES7210 as slave: MIC1+MIC2, standard I2S, 24-bit, ~30 dB PGA gain.
+Register sequence follows Espressif esp_codec_dev (es7210.c).
+Uses the global WLED I2C pins.
+
+Waveshare ESP32-S3-RS485-WLED: MCLK 7, SCK 9, WS 45, SD 10, I2C SDA 15 / SCL 14.
+---
+ usermods/audioreactive/audio_reactive.cpp |  7 ++
+ usermods/audioreactive/audio_source.h     | 91 +++++++++++++++++++++++
+ 2 files changed, 98 insertions(+)
+
+diff --git a/usermods/audioreactive/audio_reactive.cpp b/usermods/audioreactive/audio_reactive.cpp
+index 196fba3..026adf0 100644
+--- a/usermods/audioreactive/audio_reactive.cpp
++++ b/usermods/audioreactive/audio_reactive.cpp
+@@ -1433,6 +1433,12 @@ class AudioReactive : public Usermod {
+           if (audioSource) audioSource->initialize(i2swsPin, i2ssdPin);
+           break;
+         #endif
++        case 7:
++          DEBUGSR_PRINTLN(F("AR: ES7210 Source"));
++          audioSource = new ES7210Source(SAMPLE_RATE, BLOCK_SIZE);
++          delay(100);
++          if (audioSource) audioSource->initialize(i2swsPin, i2ssdPin, i2sckPin, mclkPin);
++          break;
+         case 6:
+           DEBUGSR_PRINTLN(F("AR: ES8388 Source"));
+           audioSource = new ES8388Source(SAMPLE_RATE, BLOCK_SIZE);
+@@ -2153,6 +2159,7 @@ class AudioReactive : public Usermod {
+       uiScript.print(F("addOption(dd,'Generic PDM',5);"));
+     #endif
+     uiScript.print(F("addOption(dd,'ES8388',6);"));
++    uiScript.print(F("addOption(dd,'ES7210',7);"));
+       uiScript.print(F("addOption(dd,'None - network receive only',"));
+       uiScript.print(SR_DMTYPE_NETWORK_ONLY);
+       uiScript.print(F(");"));
+diff --git a/usermods/audioreactive/audio_source.h b/usermods/audioreactive/audio_source.h
+index 5afb83b..c6e663f 100644
+--- a/usermods/audioreactive/audio_source.h
++++ b/usermods/audioreactive/audio_source.h
+@@ -448,6 +448,97 @@ public:
+     }
+ };
+ 
++/* ES7210 4-channel microphone ADC (e.g. Waveshare ESP32-S3-RS485-WLED, ESP32-S3-AUDIO-Board)
++   Needs I2C init before I2S data is available. ES7210 runs as I2S slave, MCLK = 256*fs from the ESP.
++   Register sequence follows Espressif esp_codec_dev (es7210.c), MIC1+MIC2 in standard I2S (non-TDM),
++   24-bit samples, ~30 dB PGA gain. Left channel = MIC1, right channel = MIC2.
++*/
++class ES7210Source : public I2SSource {
++  private:
++    #ifndef ES7210_ADDR
++      #define ES7210_ADDR 0x40   // 7-bit address (AD1=AD0=0)
++    #endif
++    #ifndef ES7210_MIC_GAIN
++      #define ES7210_MIC_GAIN 0x0A // 0x00=0dB ... 0x0A=30dB (3dB steps), 0x0E=37.5dB max
++    #endif
++
++    bool _es7210I2cWrite(uint8_t reg, uint8_t val) {
++      Wire.beginTransmission(ES7210_ADDR);
++      Wire.write((uint8_t)reg);
++      Wire.write((uint8_t)val);
++      uint8_t i2cErr = Wire.endTransmission();  // 0 = OK
++      if (i2cErr != 0) {
++        DEBUGSR_PRINTF("AR: ES7210 I2C write failed with error=%d (addr=0x%X, reg 0x%X, val 0x%X).\n", i2cErr, ES7210_ADDR, reg, val);
++        return false;
++      }
++      return true;
++    }
++
++    bool _es7210InitAdc() {
++      bool ok = true;
++      // reset + basic timing (esp_codec_dev es7210_open)
++      ok &= _es7210I2cWrite(0x00, 0xFF);
++      ok &= _es7210I2cWrite(0x00, 0x41);
++      ok &= _es7210I2cWrite(0x01, 0x3F);
++      ok &= _es7210I2cWrite(0x09, 0x30);
++      ok &= _es7210I2cWrite(0x0A, 0x30);
++      ok &= _es7210I2cWrite(0x23, 0x2A); // HPF ADC1/2
++      ok &= _es7210I2cWrite(0x22, 0x0A);
++      ok &= _es7210I2cWrite(0x20, 0x0A); // HPF ADC3/4
++      ok &= _es7210I2cWrite(0x21, 0x2A);
++      ok &= _es7210I2cWrite(0x08, 0x00); // slave mode
++      ok &= _es7210I2cWrite(0x40, 0x43); // analog power, VDDA 3.3V
++      ok &= _es7210I2cWrite(0x41, 0x70); // MIC1/2 bias 2.87V
++      ok &= _es7210I2cWrite(0x42, 0x70); // MIC3/4 bias 2.87V
++      ok &= _es7210I2cWrite(0x07, 0x20); // OSR
++      ok &= _es7210I2cWrite(0x02, 0xC1); // clock divider, DLL
++      ok &= _es7210I2cWrite(0x11, 0x00); // SDP: I2S normal format, 24 bit
++      ok &= _es7210I2cWrite(0x12, 0x00); // SDP: no TDM
++      // start (es7210_start), MIC1 + MIC2 only
++      ok &= _es7210I2cWrite(0x01, 0x34); // clocks on for ADC1/2 (0x3F & ~0x0B)
++      ok &= _es7210I2cWrite(0x06, 0x00); // power up
++      ok &= _es7210I2cWrite(0x47, 0x08);
++      ok &= _es7210I2cWrite(0x48, 0x08);
++      ok &= _es7210I2cWrite(0x49, 0xFF); // MIC3/4 off
++      ok &= _es7210I2cWrite(0x4A, 0xFF);
++      ok &= _es7210I2cWrite(0x4B, 0x00); // MIC1/2 bias, ADC, PGA on
++      ok &= _es7210I2cWrite(0x4C, 0xFF); // MIC3/4 power down
++      ok &= _es7210I2cWrite(0x43, 0x10 | (ES7210_MIC_GAIN & 0x0F)); // MIC1 PGA on + gain
++      ok &= _es7210I2cWrite(0x44, 0x10 | (ES7210_MIC_GAIN & 0x0F)); // MIC2 PGA on + gain
++      ok &= _es7210I2cWrite(0x45, 0x00);
++      ok &= _es7210I2cWrite(0x46, 0x00);
++      ok &= _es7210I2cWrite(0x40, 0x43);
++      ok &= _es7210I2cWrite(0x00, 0x71);
++      ok &= _es7210I2cWrite(0x00, 0x41);
++      return ok;
++    }
++
++  public:
++    ES7210Source(SRate_t sampleRate, int blockSize, float sampleScale = 1.0f) :
++      I2SSource(sampleRate, blockSize, sampleScale) {
++      _config.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT; // MIC1
++    };
++
++    void initialize(int8_t i2swsPin, int8_t i2ssdPin, int8_t i2sckPin, int8_t mclkPin) {
++      DEBUGSR_PRINTLN(F("ES7210Source:: initialize();"));
++      if ((i2sckPin < 0) || (mclkPin < 0)) {
++        DEBUGSR_PRINTF("\nAR: invalid I2S pin: SCK=%d, MCLK=%d\n", i2sckPin, mclkPin);
++        return;
++      }
++      // start I2S first: ES7210 is a slave and needs MCLK/BCLK/LRCK before its DLL can lock,
++      // then configure the ADC over I2C.
++      I2SSource::initialize(i2swsPin, i2ssdPin, i2sckPin, mclkPin);
++      delay(10);
++      if (!_es7210InitAdc()) {
++        DEBUGSR_PRINTLN(F("AR: ES7210 init failed - check I2C pins (SDA 15, SCL 14 on Waveshare ESP32-S3-RS485-WLED)."));
++      }
++    }
++
++    void deinitialize() {
++      I2SSource::deinitialize();
++    }
++};
++
+ /* ES8388 Sound Module
+    This is an I2S sound processing unit that requires initialization over
+    I2C before I2S data can be received. 
+-- 
+2.43.0
+

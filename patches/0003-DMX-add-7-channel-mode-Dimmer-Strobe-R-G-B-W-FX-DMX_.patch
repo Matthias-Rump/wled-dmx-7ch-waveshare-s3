@@ -1,7 +1,7 @@
 From a762ebbd09319adaed499ec0423cc75192dea28e Mon Sep 17 00:00:00 2001
 From: DJ-Tisch <dj-tisch@example.invalid>
 Date: Thu, 17 Dec 2026 01:08:36 +0100
-Subject: [PATCH 3/4] DMX: add 7-channel mode Dimmer/Strobe/R/G/B/W/FX
+Subject: [PATCH 3/5] DMX: add 7-channel mode Dimmer/Strobe/R/G/B/W/FX
  (DMX_MODE_DSRGBWFX = 11)
 
 A fixture-style personality as expected by lighting desks and DJ lighting

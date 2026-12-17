@@ -1,7 +1,7 @@
 From 553762d0f751952bf6a102768493df67b467fd24 Mon Sep 17 00:00:00 2001
 From: DJ-Tisch <dj-tisch@example.invalid>
 Date: Thu, 17 Dec 2026 01:08:53 +0100
-Subject: [PATCH 4/4] DMX input: optional diagnostics in /json/info ("dmxin")
+Subject: [PATCH 4/5] DMX input: optional diagnostics in /json/info ("dmxin")
 
 Adds a one-line status string to /json/info:
   port, rx/tx/en pins actually used, init stage, connected flag,

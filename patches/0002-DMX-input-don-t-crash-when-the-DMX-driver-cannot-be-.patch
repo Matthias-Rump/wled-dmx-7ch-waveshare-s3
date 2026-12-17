@@ -1,7 +1,7 @@
 From 121a39c868ade1cc1c58799b33fcecde888b62f3 Mon Sep 17 00:00:00 2001
 From: DJ-Tisch <dj-tisch@example.invalid>
 Date: Thu, 17 Dec 2026 01:08:20 +0100
-Subject: [PATCH 2/4] DMX input: don't crash when the DMX driver cannot be
+Subject: [PATCH 2/5] DMX input: don't crash when the DMX driver cannot be
  installed
 
 If dmx_driver_install() fails (e.g. invalid config), dmxReceiverTask() returned.
