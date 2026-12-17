@@ -49,7 +49,7 @@ index 2e458e7..3be471d 100644
 -- 
 2.43.0
 
-From fb2675b7cf43a04baf704ee6cda50379d6c912d7 Mon Sep 17 00:00:00 2001
+From 121a39c868ade1cc1c58799b33fcecde888b62f3 Mon Sep 17 00:00:00 2001
 From: DJ-Tisch <dj-tisch@example.invalid>
 Date: Thu, 17 Dec 2026 01:08:20 +0100
 Subject: [PATCH 2/4] DMX input: don't crash when the DMX driver cannot be
@@ -61,14 +61,49 @@ A FreeRTOS task function must never return; the ESP32 panics with
 device boot-loops (WLED UI unreachable, USB reflash required).
 Delete the task instead so WLED keeps running without DMX input.
 ---
- wled00/dmx_input.cpp | 4 ++++
- 1 file changed, 4 insertions(+)
+ lib/NeoESP32RmtHI/library.json | 19 ++++++++-----------
+ wled00/dmx_input.cpp           |  5 +++++
+ 2 files changed, 13 insertions(+), 11 deletions(-)
 
+diff --git a/lib/NeoESP32RmtHI/library.json b/lib/NeoESP32RmtHI/library.json
+index 0608e59..6c32eba 100644
+--- a/lib/NeoESP32RmtHI/library.json
++++ b/lib/NeoESP32RmtHI/library.json
+@@ -1,12 +1,9 @@
+ {
+-  "name": "NeoESP32RmtHI",
+-  "build": { "libArchive": false },
+-  "platforms": ["espressif32"],
+-  "dependencies": [
+-    {
+-      "owner": "makuna",      
+-      "name": "NeoPixelBus",
+-      "version": "^2.8.3"
+-    }
+-  ]
+-}  
++ "name": "NeoESP32RmtHI",
++ "build": {
++  "libArchive": false
++ },
++ "platforms": [
++  "espressif32"
++ ]
++}
+\ No newline at end of file
 diff --git a/wled00/dmx_input.cpp b/wled00/dmx_input.cpp
-index 8a1aede..36a764a 100644
+index 8a1aede..ec395e8 100644
 --- a/wled00/dmx_input.cpp
 +++ b/wled00/dmx_input.cpp
-@@ -99,6 +99,10 @@ void dmxReceiverTask(void *context)
+@@ -91,6 +91,7 @@ void dmxReceiverTask(void *context)
+ {
+   DMXInput *instance = static_cast<DMXInput *>(context);
+   if (instance == nullptr) {
++    vTaskDelete(NULL); // a FreeRTOS task function must never return
+     return;
+   }
+ 
+@@ -99,6 +100,10 @@ void dmxReceiverTask(void *context)
        instance->updateInternal();
      }
    }
@@ -82,7 +117,7 @@ index 8a1aede..36a764a 100644
 -- 
 2.43.0
 
-From bfccd3439209ad3ffc794b8717e4d37c8a71de6f Mon Sep 17 00:00:00 2001
+From a762ebbd09319adaed499ec0423cc75192dea28e Mon Sep 17 00:00:00 2001
 From: DJ-Tisch <dj-tisch@example.invalid>
 Date: Thu, 17 Dec 2026 01:08:36 +0100
 Subject: [PATCH 3/4] DMX: add 7-channel mode Dimmer/Strobe/R/G/B/W/FX
@@ -143,7 +178,7 @@ index 12eb3e8..f0a1b5b 100644
  <a href="https://kno.wled.ge/interfaces/e1.31-dmx/" target="_blank">E1.31 info</a><br>
  Timeout: <input name="ET" type="number" min="1" max="65000" required> ms<br>
 diff --git a/wled00/dmx_input.cpp b/wled00/dmx_input.cpp
-index 36a764a..53e92fd 100644
+index ec395e8..4fdf05a 100644
 --- a/wled00/dmx_input.cpp
 +++ b/wled00/dmx_input.cpp
 @@ -21,7 +21,7 @@ void rdmPersonalityChangedCb(dmx_port_t dmxPort, const rdm_header_t *header,
@@ -295,7 +330,7 @@ index 308c939..fb16c83 100644
 -- 
 2.43.0
 
-From 7566672af494b690affc104540960e1b326f0a23 Mon Sep 17 00:00:00 2001
+From 553762d0f751952bf6a102768493df67b467fd24 Mon Sep 17 00:00:00 2001
 From: DJ-Tisch <dj-tisch@example.invalid>
 Date: Thu, 17 Dec 2026 01:08:53 +0100
 Subject: [PATCH 4/4] DMX input: optional diagnostics in /json/info ("dmxin")
@@ -315,10 +350,10 @@ because the USB serial port disconnects on every reset.
  3 files changed, 40 insertions(+), 1 deletion(-)
 
 diff --git a/wled00/dmx_input.cpp b/wled00/dmx_input.cpp
-index 53e92fd..75a9b10 100644
+index 4fdf05a..dc560ef 100644
 --- a/wled00/dmx_input.cpp
 +++ b/wled00/dmx_input.cpp
-@@ -98,7 +98,9 @@ void dmxReceiverTask(void *context)
+@@ -99,7 +99,9 @@ void dmxReceiverTask(void *context)
      return;
    }
  
@@ -328,7 +363,7 @@ index 53e92fd..75a9b10 100644
      while (true) {
        instance->updateInternal();
      }
-@@ -116,6 +118,7 @@ bool DMXInput::installDriver()
+@@ -117,6 +119,7 @@ bool DMXInput::installDriver()
    DEBUG_PRINTF("DMX port: %u\n", inputPortNum);
    if (!dmx_driver_install(inputPortNum, &config, DMX_INTR_FLAGS_DEFAULT)) {
      DEBUG_PRINTF("Error: Failed to install dmx driver\n");
@@ -336,7 +371,7 @@ index 53e92fd..75a9b10 100644
      return false;
    }
  
-@@ -147,6 +150,7 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
+@@ -148,6 +151,7 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
    }
    else {
      DEBUG_PRINTF("DMXInput: Error: invalid inputPortNum: %d\n", inputPortNum);
@@ -344,7 +379,7 @@ index 53e92fd..75a9b10 100644
      return;
    }
  
-@@ -158,6 +162,7 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
+@@ -159,6 +163,7 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
          {(int8_t)enPin, false}};
      const bool pinsAllocated = PinManager::allocateMultiplePins(pins, 3, PinOwner::DMX_INPUT);
      if (!pinsAllocated) {
@@ -352,7 +387,7 @@ index 53e92fd..75a9b10 100644
        DEBUG_PRINTF("DMXInput: Error: Failed to allocate pins for DMX_INPUT. Pins already in use:\n");
        DEBUG_PRINTF("rx in use by: %s\n", PinManager::getPinOwner(rxPin));
        DEBUG_PRINTF("tx in use by: %s\n", PinManager::getPinOwner(txPin));
-@@ -177,11 +182,20 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
+@@ -178,11 +183,20 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
      }
    }
    else {
@@ -373,7 +408,7 @@ index 53e92fd..75a9b10 100644
  void DMXInput::updateInternal()
  {
    if (!initialized) {
-@@ -192,7 +206,15 @@ void DMXInput::updateInternal()
+@@ -193,7 +207,15 @@ void DMXInput::updateInternal()
  
    dmx_packet_t packet;
    unsigned long now = millis();

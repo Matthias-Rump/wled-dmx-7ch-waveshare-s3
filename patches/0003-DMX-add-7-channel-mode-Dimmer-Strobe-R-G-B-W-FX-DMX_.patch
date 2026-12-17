@@ -1,4 +1,4 @@
-From bfccd3439209ad3ffc794b8717e4d37c8a71de6f Mon Sep 17 00:00:00 2001
+From a762ebbd09319adaed499ec0423cc75192dea28e Mon Sep 17 00:00:00 2001
 From: DJ-Tisch <dj-tisch@example.invalid>
 Date: Thu, 17 Dec 2026 01:08:36 +0100
 Subject: [PATCH 3/4] DMX: add 7-channel mode Dimmer/Strobe/R/G/B/W/FX
@@ -59,7 +59,7 @@ index 12eb3e8..f0a1b5b 100644
  <a href="https://kno.wled.ge/interfaces/e1.31-dmx/" target="_blank">E1.31 info</a><br>
  Timeout: <input name="ET" type="number" min="1" max="65000" required> ms<br>
 diff --git a/wled00/dmx_input.cpp b/wled00/dmx_input.cpp
-index 36a764a..53e92fd 100644
+index ec395e8..4fdf05a 100644
 --- a/wled00/dmx_input.cpp
 +++ b/wled00/dmx_input.cpp
 @@ -21,7 +21,7 @@ void rdmPersonalityChangedCb(dmx_port_t dmxPort, const rdm_header_t *header,

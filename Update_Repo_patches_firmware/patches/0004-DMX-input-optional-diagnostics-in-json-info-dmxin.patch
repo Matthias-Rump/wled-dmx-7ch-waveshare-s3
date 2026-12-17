@@ -1,0 +1,144 @@
+From 553762d0f751952bf6a102768493df67b467fd24 Mon Sep 17 00:00:00 2001
+From: DJ-Tisch <dj-tisch@example.invalid>
+Date: Thu, 17 Dec 2026 01:08:53 +0100
+Subject: [PATCH 4/4] DMX input: optional diagnostics in /json/info ("dmxin")
+
+Adds a one-line status string to /json/info:
+  port, rx/tx/en pins actually used, init stage, connected flag,
+  counters for good packets / packets with errors / receive timeouts,
+  last error code, last packet size and the values of channels 1-8.
+
+Makes it possible to debug wired DMX input from the browser without a serial
+console. On ESP32-S3 boards with native USB the boot log is hard to capture,
+because the USB serial port disconnects on every reset.
+---
+ wled00/dmx_input.cpp | 24 +++++++++++++++++++++++-
+ wled00/dmx_input.h   | 10 ++++++++++
+ wled00/json.cpp      |  7 +++++++
+ 3 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/wled00/dmx_input.cpp b/wled00/dmx_input.cpp
+index 4fdf05a..dc560ef 100644
+--- a/wled00/dmx_input.cpp
++++ b/wled00/dmx_input.cpp
+@@ -99,7 +99,9 @@ void dmxReceiverTask(void *context)
+     return;
+   }
+ 
++  instance->diagStage = 1;
+   if (instance->installDriver()) {
++    instance->diagStage = 3;
+     while (true) {
+       instance->updateInternal();
+     }
+@@ -117,6 +119,7 @@ bool DMXInput::installDriver()
+   DEBUG_PRINTF("DMX port: %u\n", inputPortNum);
+   if (!dmx_driver_install(inputPortNum, &config, DMX_INTR_FLAGS_DEFAULT)) {
+     DEBUG_PRINTF("Error: Failed to install dmx driver\n");
++    diagStage = 2;
+     return false;
+   }
+ 
+@@ -148,6 +151,7 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
+   }
+   else {
+     DEBUG_PRINTF("DMXInput: Error: invalid inputPortNum: %d\n", inputPortNum);
++    diagStage = -1;
+     return;
+   }
+ 
+@@ -159,6 +163,7 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
+         {(int8_t)enPin, false}};
+     const bool pinsAllocated = PinManager::allocateMultiplePins(pins, 3, PinOwner::DMX_INPUT);
+     if (!pinsAllocated) {
++      diagStage = -2;
+       DEBUG_PRINTF("DMXInput: Error: Failed to allocate pins for DMX_INPUT. Pins already in use:\n");
+       DEBUG_PRINTF("rx in use by: %s\n", PinManager::getPinOwner(rxPin));
+       DEBUG_PRINTF("tx in use by: %s\n", PinManager::getPinOwner(txPin));
+@@ -178,11 +183,20 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
+     }
+   }
+   else {
++    diagStage = -3;
+     DEBUG_PRINTLN("DMX input disabled due to rxPin, enPin or txPin not set");
+     return;
+   }
+ }
+ 
++void DMXInput::fillDiag(char* buf, size_t len)
++{
++  snprintf(buf, len, "port=%u rx=%d tx=%d en=%d stage=%d conn=%d ok=%u err=%u timeout=%u lastErr=%d lastSize=%d ch1-8=%u,%u,%u,%u,%u,%u,%u,%u",
++    inputPortNum, rxPin, txPin, enPin, diagStage, (int)connected.load(),
++    (unsigned)diagOk, (unsigned)diagErr, (unsigned)diagTimeout, diagLastErr, diagLastSize,
++    dmxdata[1], dmxdata[2], dmxdata[3], dmxdata[4], dmxdata[5], dmxdata[6], dmxdata[7], dmxdata[8]);
++}
++
+ void DMXInput::updateInternal()
+ {
+   if (!initialized) {
+@@ -193,7 +207,15 @@ void DMXInput::updateInternal()
+ 
+   dmx_packet_t packet;
+   unsigned long now = millis();
+-  if (dmx_receive(inputPortNum, &packet, DMX_TIMEOUT_TICK)) {
++  const size_t received = dmx_receive(inputPortNum, &packet, DMX_TIMEOUT_TICK);
++  if (received) {
++    diagLastSize = packet.size;
++    diagLastErr = packet.err;
++    if (packet.err) diagErr++; else diagOk++;
++  } else {
++    diagTimeout++;
++  }
++  if (received) {
+     if (!packet.err) {
+       if(!connected) {
+         DEBUG_PRINTLN("DMX Input - connected");
+diff --git a/wled00/dmx_input.h b/wled00/dmx_input.h
+index 1527f5f..06d34ea 100644
+--- a/wled00/dmx_input.h
++++ b/wled00/dmx_input.h
+@@ -22,6 +22,9 @@ public:
+   /// True if dmx is currently connected
+   bool isConnected() const { return connected; }
+ 
++  /// writes a one-line status (pins, init stage, packet counters, ch1-8) for /json/info
++  void fillDiag(char* buf, size_t len);
++
+ private:
+   /// @return true if rdm identify is active
+   bool isIdentifyOn() const;
+@@ -68,6 +71,13 @@ private:
+   /// Timestamp of the last time a dmx frame was received
+   unsigned long lastUpdate = 0;
+ 
++  /// diagnostic counters (written by the dmx task)
++  volatile uint32_t diagOk = 0, diagErr = 0, diagTimeout = 0;
++  volatile int diagLastErr = 0, diagLastSize = 0;
++  /// 0 = not started, 1 = task running, 2 = driver install failed, 3 = receiving,
++  /// -1 = invalid port, -2 = pins in use, -3 = pins not set
++  volatile int diagStage = 0;
++
+   /// Taskhandle of the dmx task that is running in the background 
+   TaskHandle_t task;
+   /// Guards access to dmxData
+diff --git a/wled00/json.cpp b/wled00/json.cpp
+index 19c40a3..503deed 100644
+--- a/wled00/json.cpp
++++ b/wled00/json.cpp
+@@ -709,6 +709,13 @@ void serializeInfo(JsonObject root)
+   root[F("release")] = releaseString;
+   root[F("repo")] = repoString;
+   root[F("deviceId")] = getDeviceId();
++  #ifdef WLED_ENABLE_DMX_INPUT
++  {
++    static char dmxDiag[200];
++    dmxInput.fillDiag(dmxDiag, sizeof(dmxDiag));
++    root[F("dmxin")] = dmxDiag;
++  }
++  #endif
+ 
+   JsonObject leds = root.createNestedObject(F("leds"));
+   leds[F("count")] = strip.getLengthTotal();
+-- 
+2.43.0
+

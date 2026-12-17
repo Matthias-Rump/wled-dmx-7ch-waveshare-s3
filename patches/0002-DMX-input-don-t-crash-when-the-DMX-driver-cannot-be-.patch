@@ -1,4 +1,4 @@
-From fb2675b7cf43a04baf704ee6cda50379d6c912d7 Mon Sep 17 00:00:00 2001
+From 121a39c868ade1cc1c58799b33fcecde888b62f3 Mon Sep 17 00:00:00 2001
 From: DJ-Tisch <dj-tisch@example.invalid>
 Date: Thu, 17 Dec 2026 01:08:20 +0100
 Subject: [PATCH 2/4] DMX input: don't crash when the DMX driver cannot be
@@ -10,14 +10,49 @@ A FreeRTOS task function must never return; the ESP32 panics with
 device boot-loops (WLED UI unreachable, USB reflash required).
 Delete the task instead so WLED keeps running without DMX input.
 ---
- wled00/dmx_input.cpp | 4 ++++
- 1 file changed, 4 insertions(+)
+ lib/NeoESP32RmtHI/library.json | 19 ++++++++-----------
+ wled00/dmx_input.cpp           |  5 +++++
+ 2 files changed, 13 insertions(+), 11 deletions(-)
 
+diff --git a/lib/NeoESP32RmtHI/library.json b/lib/NeoESP32RmtHI/library.json
+index 0608e59..6c32eba 100644
+--- a/lib/NeoESP32RmtHI/library.json
++++ b/lib/NeoESP32RmtHI/library.json
+@@ -1,12 +1,9 @@
+ {
+-  "name": "NeoESP32RmtHI",
+-  "build": { "libArchive": false },
+-  "platforms": ["espressif32"],
+-  "dependencies": [
+-    {
+-      "owner": "makuna",      
+-      "name": "NeoPixelBus",
+-      "version": "^2.8.3"
+-    }
+-  ]
+-}  
++ "name": "NeoESP32RmtHI",
++ "build": {
++  "libArchive": false
++ },
++ "platforms": [
++  "espressif32"
++ ]
++}
+\ No newline at end of file
 diff --git a/wled00/dmx_input.cpp b/wled00/dmx_input.cpp
-index 8a1aede..36a764a 100644
+index 8a1aede..ec395e8 100644
 --- a/wled00/dmx_input.cpp
 +++ b/wled00/dmx_input.cpp
-@@ -99,6 +99,10 @@ void dmxReceiverTask(void *context)
+@@ -91,6 +91,7 @@ void dmxReceiverTask(void *context)
+ {
+   DMXInput *instance = static_cast<DMXInput *>(context);
+   if (instance == nullptr) {
++    vTaskDelete(NULL); // a FreeRTOS task function must never return
+     return;
+   }
+ 
+@@ -99,6 +100,10 @@ void dmxReceiverTask(void *context)
        instance->updateInternal();
      }
    }

@@ -1,0 +1,476 @@
+From 33a25a8687835b2eba8cf7d20ef907bd9de9d8bc Mon Sep 17 00:00:00 2001
+From: DJ-Tisch <dj-tisch@example.invalid>
+Date: Thu, 17 Dec 2026 01:08:13 +0100
+Subject: [PATCH 1/4] DMX input: fix swapped RX/TX pin keys in cfg.json
+
+Up to 16.0.1 deserializeConfig() loads "inputRxPin" into dmxInputTransmitPin
+and "inputTxPin" into dmxInputReceivePin, and serializeConfig() writes them the
+same crossed way. Via the settings page this cancels out, but anyone who edits
+cfg.json or posts to /json/cfg with the obvious meaning gets RX and TX swapped,
+and DMX input silently receives nothing.
+
+The legacy keys are still read with their old (crossed) meaning so existing
+configs and backups keep working. New keys "rxPin"/"txPin" are written and
+read with the correct meaning and take precedence.
+---
+ wled00/cfg.cpp | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/wled00/cfg.cpp b/wled00/cfg.cpp
+index 2e458e7..3be471d 100644
+--- a/wled00/cfg.cpp
++++ b/wled00/cfg.cpp
+@@ -610,8 +610,14 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
+   if (tdd >= 0) realtimeTimeoutMs = tdd * 100;
+ 
+   #ifdef WLED_ENABLE_DMX_INPUT
++    // Legacy keys: up to 16.0.1 "inputRxPin" held the TX pin and "inputTxPin" the RX pin
++    // (read and write were swapped consistently). Keep reading them that way so existing
++    // cfg.json files and backups keep working; new keys "rxPin"/"txPin" are mapped correctly
++    // and take precedence.
+     CJSON(dmxInputTransmitPin, if_live_dmx[F("inputRxPin")]);
+     CJSON(dmxInputReceivePin, if_live_dmx[F("inputTxPin")]);
++    CJSON(dmxInputReceivePin, if_live_dmx[F("rxPin")]);
++    CJSON(dmxInputTransmitPin, if_live_dmx[F("txPin")]);
+     CJSON(dmxInputEnablePin, if_live_dmx[F("inputEnablePin")]);
+     CJSON(dmxInputPort, if_live_dmx[F("dmxInputPort")]);
+   #endif
+@@ -1137,8 +1143,8 @@ void serializeConfig(JsonObject root) {
+   if_live_dmx[F("dss")] = DMXSegmentSpacing;
+   if_live_dmx["mode"] = DMXMode;
+   #ifdef WLED_ENABLE_DMX_INPUT
+-    if_live_dmx[F("inputRxPin")] = dmxInputTransmitPin;
+-    if_live_dmx[F("inputTxPin")] = dmxInputReceivePin;
++    if_live_dmx[F("rxPin")] = dmxInputReceivePin;
++    if_live_dmx[F("txPin")] = dmxInputTransmitPin;
+     if_live_dmx[F("inputEnablePin")] = dmxInputEnablePin;
+     if_live_dmx[F("dmxInputPort")] = dmxInputPort;
+   #endif
+-- 
+2.43.0
+
+From 121a39c868ade1cc1c58799b33fcecde888b62f3 Mon Sep 17 00:00:00 2001
+From: DJ-Tisch <dj-tisch@example.invalid>
+Date: Thu, 17 Dec 2026 01:08:20 +0100
+Subject: [PATCH 2/4] DMX input: don't crash when the DMX driver cannot be
+ installed
+
+If dmx_driver_install() fails (e.g. invalid config), dmxReceiverTask() returned.
+A FreeRTOS task function must never return; the ESP32 panics with
+'IllegalInstruction' right after 'Error: Failed to install dmx driver' and the
+device boot-loops (WLED UI unreachable, USB reflash required).
+Delete the task instead so WLED keeps running without DMX input.
+---
+ lib/NeoESP32RmtHI/library.json | 19 ++++++++-----------
+ wled00/dmx_input.cpp           |  5 +++++
+ 2 files changed, 13 insertions(+), 11 deletions(-)
+
+diff --git a/lib/NeoESP32RmtHI/library.json b/lib/NeoESP32RmtHI/library.json
+index 0608e59..6c32eba 100644
+--- a/lib/NeoESP32RmtHI/library.json
++++ b/lib/NeoESP32RmtHI/library.json
+@@ -1,12 +1,9 @@
+ {
+-  "name": "NeoESP32RmtHI",
+-  "build": { "libArchive": false },
+-  "platforms": ["espressif32"],
+-  "dependencies": [
+-    {
+-      "owner": "makuna",      
+-      "name": "NeoPixelBus",
+-      "version": "^2.8.3"
+-    }
+-  ]
+-}  
++ "name": "NeoESP32RmtHI",
++ "build": {
++  "libArchive": false
++ },
++ "platforms": [
++  "espressif32"
++ ]
++}
+\ No newline at end of file
+diff --git a/wled00/dmx_input.cpp b/wled00/dmx_input.cpp
+index 8a1aede..ec395e8 100644
+--- a/wled00/dmx_input.cpp
++++ b/wled00/dmx_input.cpp
+@@ -91,6 +91,7 @@ void dmxReceiverTask(void *context)
+ {
+   DMXInput *instance = static_cast<DMXInput *>(context);
+   if (instance == nullptr) {
++    vTaskDelete(NULL); // a FreeRTOS task function must never return
+     return;
+   }
+ 
+@@ -99,6 +100,10 @@ void dmxReceiverTask(void *context)
+       instance->updateInternal();
+     }
+   }
++  // installDriver() failed: a FreeRTOS task function must never return,
++  // otherwise the ESP32 panics (IllegalInstruction) and boot-loops.
++  DEBUG_PRINTLN(F("DMXInput: driver not installed, DMX input disabled."));
++  vTaskDelete(NULL);
+ }
+ 
+ bool DMXInput::installDriver()
+-- 
+2.43.0
+
+From a762ebbd09319adaed499ec0423cc75192dea28e Mon Sep 17 00:00:00 2001
+From: DJ-Tisch <dj-tisch@example.invalid>
+Date: Thu, 17 Dec 2026 01:08:36 +0100
+Subject: [PATCH 3/4] DMX: add 7-channel mode Dimmer/Strobe/R/G/B/W/FX
+ (DMX_MODE_DSRGBWFX = 11)
+
+A fixture-style personality as expected by lighting desks and DJ lighting
+software (e.g. SoundSwitch):
+
+  ch1  Dimmer   master brightness, applied immediately (no transition)
+  ch2  Strobe   0-9 off, 10-255 approx. 1-15 Hz, flash length ~30 ms
+  ch3  Red
+  ch4  Green
+  ch5  Blue
+  ch6  White
+  ch7  FX       0 = static colour from ch3-6, 1-250 = apply preset with that ID
+                (applied only when the value changes). While a preset is
+                running, a non-zero RGBW value replaces the primary colour of
+                all active segments; RGBW = 0 keeps the preset's own colours.
+
+Colour changes are written directly (no fade) so they follow DMX in real time.
+The strobe runs from the main loop (handleDMXStrobe) independent of the DMX
+frame rate and stops when no DMX frame arrived for 2 s.
+
+Works with wired DMX input, E1.31 and Art-Net. Also registered as RDM
+personality 11; without this dmx_driver_install() rejects the config.
+---
+ wled00/const.h                |  1 +
+ wled00/data/settings_sync.htm |  1 +
+ wled00/dmx_input.cpp          | 10 ++++--
+ wled00/e131.cpp               | 66 +++++++++++++++++++++++++++++++++++
+ wled00/fcn_declare.h          |  1 +
+ wled00/set.cpp                |  2 +-
+ wled00/wled.cpp               |  1 +
+ 7 files changed, 78 insertions(+), 4 deletions(-)
+
+diff --git a/wled00/const.h b/wled00/const.h
+index 04ff8de..13767f0 100644
+--- a/wled00/const.h
++++ b/wled00/const.h
+@@ -300,6 +300,7 @@ static_assert(WLED_MAX_BUSSES <= 32, "WLED_MAX_BUSSES exceeds hard limit");
+ #define DMX_MODE_EFFECT_SEGMENT   8            //trigger standalone effects of WLED (15 channels per segment)
+ #define DMX_MODE_EFFECT_SEGMENT_W 9            //trigger standalone effects of WLED (18 channels per segment)
+ #define DMX_MODE_PRESET           10           //apply presets (1 channel)
++#define DMX_MODE_DSRGBWFX         11           //custom: Dimmer, Strobe, R, G, B, W, FX/Preset (7 channels)
+ 
+ //Light capability byte (unused) 0bRCCCTTTT
+ //bits 0/1/2/3: specifies a type of LED driver. A single "driver" may have different chip models but must have the same protocol/behavior
+diff --git a/wled00/data/settings_sync.htm b/wled00/data/settings_sync.htm
+index 12eb3e8..f0a1b5b 100644
+--- a/wled00/data/settings_sync.htm
++++ b/wled00/data/settings_sync.htm
+@@ -185,6 +185,7 @@ DMX mode:
+ <option value=5>Dimmer + Multi RGB</option>
+ <option value=6>Multi RGBW</option>
+ <option value=10>Preset</option>
++<option value=11>Dimmer+Strobe+RGBW+FX (7ch)</option>
+ </select><br>
+ <a href="https://kno.wled.ge/interfaces/e1.31-dmx/" target="_blank">E1.31 info</a><br>
+ Timeout: <input name="ET" type="number" min="1" max="65000" required> ms<br>
+diff --git a/wled00/dmx_input.cpp b/wled00/dmx_input.cpp
+index ec395e8..4fdf05a 100644
+--- a/wled00/dmx_input.cpp
++++ b/wled00/dmx_input.cpp
+@@ -21,7 +21,7 @@ void rdmPersonalityChangedCb(dmx_port_t dmxPort, const rdm_header_t *header,
+ 
+   if (header->cc == RDM_CC_SET_COMMAND_RESPONSE) {
+     const uint8_t personality = dmx_get_current_personality(dmx->inputPortNum);
+-    DMXMode = std::min(DMX_MODE_PRESET, std::max(DMX_MODE_SINGLE_RGB, int(personality)));
++    DMXMode = std::min(DMX_MODE_DSRGBWFX, std::max(DMX_MODE_SINGLE_RGB, int(personality)));
+     configNeedsWrite = true;
+     DEBUG_PRINTF("DMX personality changed to to: %d\n", DMXMode);
+   }
+@@ -80,9 +80,13 @@ static dmx_config_t createConfig()
+   config.personalities[9].description = "PRESET";
+   config.personalities[9].footprint = 1;
+ 
+-  config.personality_count = 10;
++  config.personalities[10].description = "DIM_STROBE_RGBW_FX";
++  config.personalities[10].footprint = 7;
++
++  config.personality_count = 11;
+   // rdm personalities are numbered from 1, thus we can just set the DMXMode directly.
+-  config.current_personality = DMXMode;
++  // must be within 1..personality_count, otherwise dmx_driver_install() fails
++  config.current_personality = (DMXMode >= DMX_MODE_SINGLE_RGB && DMXMode <= DMX_MODE_DSRGBWFX) ? DMXMode : DMX_MODE_SINGLE_RGB;
+ 
+   return config;
+ }
+diff --git a/wled00/e131.cpp b/wled00/e131.cpp
+index 7278001..2226873 100644
+--- a/wled00/e131.cpp
++++ b/wled00/e131.cpp
+@@ -159,6 +159,29 @@ void handleE131Packet(e131_packet_t* p, IPAddress clientIP, byte protocol, size_
+   handleDMXData(uni, dmxChannels, e131_data, mde, previousUniverses);
+ }
+ 
++// state for DMX_MODE_DSRGBWFX
++static uint8_t  dmxDsLastFx = 255;
++static uint8_t  dmxDsStrobe = 0;
++static unsigned long dmxDsLastFrame = 0;
++static bool     dmxDsStrobeActive = false;
++
++// called from main loop: strobe for DMX_MODE_DSRGBWFX
++// ch2: 0-9 = off, 10-255 = ca. 1-15 Hz, flash length ~30 ms (max. half period)
++void handleDMXStrobe() {
++  bool want = (DMXMode == DMX_MODE_DSRGBWFX) && dmxDsStrobe >= 10 && (millis() - dmxDsLastFrame < 2000);
++  if (!want) {
++    if (dmxDsStrobeActive) { dmxDsStrobeActive = false; strip.setBrightness(bri, false); }
++    if (DMXMode == DMX_MODE_DSRGBWFX && millis() - dmxDsLastFrame >= 2000) dmxDsStrobe = 0;
++    return;
++  }
++  dmxDsStrobeActive = true;
++  uint32_t hz10 = 10 + ((uint32_t)(dmxDsStrobe - 10) * 140) / 245;  // 1.0 .. 15.0 Hz (x10)
++  uint32_t period = 10000 / hz10;                                       // ms
++  uint32_t onTime = period / 2 < 30 ? period / 2 : 30;
++  bool on = (millis() % period) < onTime;
++  strip.setBrightness(on ? bri : 0, false);
++}
++
+ void handleDMXData(uint16_t uni, uint16_t dmxChannels, uint8_t* e131_data, uint8_t mde, uint8_t previousUniverses) {
+   byte wChannel = 0;
+   unsigned totalLen = strip.getLengthTotal();
+@@ -238,6 +261,49 @@ void handleDMXData(uint16_t uni, uint16_t dmxChannels, uint8_t* e131_data, uint8
+         break;
+       }
+ 
++    case DMX_MODE_DSRGBWFX:     // 7 channels: [Dimmer, Strobe, R, G, B, W, FX/Preset]
++      {
++        if (uni != e131Universe || availDMXLen < 7) return;
++        const uint8_t* d = &e131_data[dataOffset];
++        dmxDsLastFrame = millis();
++
++        // ch7: 0 = static color from RGBW, 1..250 = apply preset with that ID (only on change)
++        uint8_t fx = d[6] > 250 ? 250 : d[6];
++        if (fx != dmxDsLastFx) {
++          dmxDsLastFx = fx;
++          if (fx == 0) {
++            for (unsigned i = 0; i < strip.getSegmentsNum(); i++) {
++              Segment& seg = strip.getSegment(i);
++              if (seg.isActive()) seg.setMode(FX_MODE_STATIC);
++            }
++            currentPreset = 0;
++          } else {
++            presetCycCurr = fx;
++            applyPreset(fx, CALL_MODE_NOTIFICATION);
++          }
++        }
++
++        // ch3-6: RGBW. Used as primary color when FX = 0, or when any value > 0 (overrides preset color)
++        uint32_t c = RGBW32(d[2], d[3], d[4], d[5]);
++        if (fx == 0 || c != 0) {
++          for (unsigned i = 0; i < strip.getSegmentsNum(); i++) {
++            Segment& seg = strip.getSegment(i);
++            if (seg.isActive() && seg.colors[0] != c) { seg.colors[0] = c; strip.trigger(); } // direct, no fade -> follows DMX immediately
++          }
++        }
++
++        // ch2: strobe (handled in handleDMXStrobe())
++        dmxDsStrobe = d[1];
++
++        // ch1: master dimmer, applied immediately (no transition)
++        if (bri != d[0]) {
++          bri = briOld = briT = d[0];
++          if (bri > 0) briLast = bri;
++          if (dmxDsStrobe < 10) strip.setBrightness(bri, false);
++        }
++        return;
++      }
++
+     case DMX_MODE_EFFECT:           // 15 channels [bri,effectCurrent,effectSpeed,effectIntensity,effectPalette,effectOption,R,G,B,R2,G2,B2,R3,G3,B3]
+     case DMX_MODE_EFFECT_W:         // 18 channels, same as above but with extra +3 white channels [..,W,W2,W3]
+     case DMX_MODE_EFFECT_SEGMENT:   // 15 channels per segment;
+diff --git a/wled00/fcn_declare.h b/wled00/fcn_declare.h
+index 6201a19..a63d88d 100644
+--- a/wled00/fcn_declare.h
++++ b/wled00/fcn_declare.h
+@@ -101,6 +101,7 @@ void handleDMXInput();
+ 
+ //e131.cpp
+ void handleE131Packet(e131_packet_t* p, IPAddress clientIP, byte protocol, size_t packetLen);
++void handleDMXStrobe();
+ void handleDMXData(uint16_t uni, uint16_t dmxChannels, uint8_t* e131_data, uint8_t mde, uint8_t previousUniverses);
+ // void handleArtnetPollReply(IPAddress ipAddress);                                          // local function, only used in e131.cpp
+ // void prepareArtnetPollReply(ArtPollReply* reply);                                         // local function, only used in e131.cpp
+diff --git a/wled00/set.cpp b/wled00/set.cpp
+index fb516ac..3c72134 100644
+--- a/wled00/set.cpp
++++ b/wled00/set.cpp
+@@ -466,7 +466,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
+     t = request->arg(F("PY")).toInt();
+     if (t >= 0  && t <= 200) e131Priority = t;
+     t = request->arg(F("DM")).toInt();
+-    if (t >= DMX_MODE_DISABLED && t <= DMX_MODE_PRESET) DMXMode = t;
++    if (t >= DMX_MODE_DISABLED && t <= DMX_MODE_DSRGBWFX) DMXMode = t;
+     t = request->arg(F("ET")).toInt();
+     if (t > 99  && t <= 65000) realtimeTimeoutMs = t;
+     arlsForceMaxBri = request->hasArg(F("FB"));
+diff --git a/wled00/wled.cpp b/wled00/wled.cpp
+index 308c939..fb16c83 100644
+--- a/wled00/wled.cpp
++++ b/wled00/wled.cpp
+@@ -74,6 +74,7 @@ void WLED::loop()
+   #ifdef WLED_ENABLE_DMX_INPUT
+   dmxInput.update();
+   #endif
++  handleDMXStrobe();
+ 
+   #ifdef WLED_DEBUG
+   unsigned long usermodMillis = millis();
+-- 
+2.43.0
+
+From 553762d0f751952bf6a102768493df67b467fd24 Mon Sep 17 00:00:00 2001
+From: DJ-Tisch <dj-tisch@example.invalid>
+Date: Thu, 17 Dec 2026 01:08:53 +0100
+Subject: [PATCH 4/4] DMX input: optional diagnostics in /json/info ("dmxin")
+
+Adds a one-line status string to /json/info:
+  port, rx/tx/en pins actually used, init stage, connected flag,
+  counters for good packets / packets with errors / receive timeouts,
+  last error code, last packet size and the values of channels 1-8.
+
+Makes it possible to debug wired DMX input from the browser without a serial
+console. On ESP32-S3 boards with native USB the boot log is hard to capture,
+because the USB serial port disconnects on every reset.
+---
+ wled00/dmx_input.cpp | 24 +++++++++++++++++++++++-
+ wled00/dmx_input.h   | 10 ++++++++++
+ wled00/json.cpp      |  7 +++++++
+ 3 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/wled00/dmx_input.cpp b/wled00/dmx_input.cpp
+index 4fdf05a..dc560ef 100644
+--- a/wled00/dmx_input.cpp
++++ b/wled00/dmx_input.cpp
+@@ -99,7 +99,9 @@ void dmxReceiverTask(void *context)
+     return;
+   }
+ 
++  instance->diagStage = 1;
+   if (instance->installDriver()) {
++    instance->diagStage = 3;
+     while (true) {
+       instance->updateInternal();
+     }
+@@ -117,6 +119,7 @@ bool DMXInput::installDriver()
+   DEBUG_PRINTF("DMX port: %u\n", inputPortNum);
+   if (!dmx_driver_install(inputPortNum, &config, DMX_INTR_FLAGS_DEFAULT)) {
+     DEBUG_PRINTF("Error: Failed to install dmx driver\n");
++    diagStage = 2;
+     return false;
+   }
+ 
+@@ -148,6 +151,7 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
+   }
+   else {
+     DEBUG_PRINTF("DMXInput: Error: invalid inputPortNum: %d\n", inputPortNum);
++    diagStage = -1;
+     return;
+   }
+ 
+@@ -159,6 +163,7 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
+         {(int8_t)enPin, false}};
+     const bool pinsAllocated = PinManager::allocateMultiplePins(pins, 3, PinOwner::DMX_INPUT);
+     if (!pinsAllocated) {
++      diagStage = -2;
+       DEBUG_PRINTF("DMXInput: Error: Failed to allocate pins for DMX_INPUT. Pins already in use:\n");
+       DEBUG_PRINTF("rx in use by: %s\n", PinManager::getPinOwner(rxPin));
+       DEBUG_PRINTF("tx in use by: %s\n", PinManager::getPinOwner(txPin));
+@@ -178,11 +183,20 @@ void DMXInput::init(int8_t rxPin, int8_t txPin, int8_t enPin, uint8_t inputPortN
+     }
+   }
+   else {
++    diagStage = -3;
+     DEBUG_PRINTLN("DMX input disabled due to rxPin, enPin or txPin not set");
+     return;
+   }
+ }
+ 
++void DMXInput::fillDiag(char* buf, size_t len)
++{
++  snprintf(buf, len, "port=%u rx=%d tx=%d en=%d stage=%d conn=%d ok=%u err=%u timeout=%u lastErr=%d lastSize=%d ch1-8=%u,%u,%u,%u,%u,%u,%u,%u",
++    inputPortNum, rxPin, txPin, enPin, diagStage, (int)connected.load(),
++    (unsigned)diagOk, (unsigned)diagErr, (unsigned)diagTimeout, diagLastErr, diagLastSize,
++    dmxdata[1], dmxdata[2], dmxdata[3], dmxdata[4], dmxdata[5], dmxdata[6], dmxdata[7], dmxdata[8]);
++}
++
+ void DMXInput::updateInternal()
+ {
+   if (!initialized) {
+@@ -193,7 +207,15 @@ void DMXInput::updateInternal()
+ 
+   dmx_packet_t packet;
+   unsigned long now = millis();
+-  if (dmx_receive(inputPortNum, &packet, DMX_TIMEOUT_TICK)) {
++  const size_t received = dmx_receive(inputPortNum, &packet, DMX_TIMEOUT_TICK);
++  if (received) {
++    diagLastSize = packet.size;
++    diagLastErr = packet.err;
++    if (packet.err) diagErr++; else diagOk++;
++  } else {
++    diagTimeout++;
++  }
++  if (received) {
+     if (!packet.err) {
+       if(!connected) {
+         DEBUG_PRINTLN("DMX Input - connected");
+diff --git a/wled00/dmx_input.h b/wled00/dmx_input.h
+index 1527f5f..06d34ea 100644
+--- a/wled00/dmx_input.h
++++ b/wled00/dmx_input.h
+@@ -22,6 +22,9 @@ public:
+   /// True if dmx is currently connected
+   bool isConnected() const { return connected; }
+ 
++  /// writes a one-line status (pins, init stage, packet counters, ch1-8) for /json/info
++  void fillDiag(char* buf, size_t len);
++
+ private:
+   /// @return true if rdm identify is active
+   bool isIdentifyOn() const;
+@@ -68,6 +71,13 @@ private:
+   /// Timestamp of the last time a dmx frame was received
+   unsigned long lastUpdate = 0;
+ 
++  /// diagnostic counters (written by the dmx task)
++  volatile uint32_t diagOk = 0, diagErr = 0, diagTimeout = 0;
++  volatile int diagLastErr = 0, diagLastSize = 0;
++  /// 0 = not started, 1 = task running, 2 = driver install failed, 3 = receiving,
++  /// -1 = invalid port, -2 = pins in use, -3 = pins not set
++  volatile int diagStage = 0;
++
+   /// Taskhandle of the dmx task that is running in the background 
+   TaskHandle_t task;
+   /// Guards access to dmxData
+diff --git a/wled00/json.cpp b/wled00/json.cpp
+index 19c40a3..503deed 100644
+--- a/wled00/json.cpp
++++ b/wled00/json.cpp
+@@ -709,6 +709,13 @@ void serializeInfo(JsonObject root)
+   root[F("release")] = releaseString;
+   root[F("repo")] = repoString;
+   root[F("deviceId")] = getDeviceId();
++  #ifdef WLED_ENABLE_DMX_INPUT
++  {
++    static char dmxDiag[200];
++    dmxInput.fillDiag(dmxDiag, sizeof(dmxDiag));
++    root[F("dmxin")] = dmxDiag;
++  }
++  #endif
+ 
+   JsonObject leds = root.createNestedObject(F("leds"));
+   leds[F("count")] = strip.getLengthTotal();
+-- 
+2.43.0
+

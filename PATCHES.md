@@ -49,8 +49,8 @@ The device boot-loops every ~3 s, the web UI is unreachable and only a USB refla
 helps. WLED's boot-loop detection does not recover from it because the config stays
 the same.
 
-**Fix.** Call `vTaskDelete(NULL)` after a failed install. WLED keeps running without
-DMX input.
+**Fix.** Call `vTaskDelete(NULL)` after a failed install, and also in the early
+`instance == nullptr` exit. WLED keeps running without DMX input.
 
 **How we hit it:** the RDM personality (`config.current_personality = DMXMode`) was
 outside `1..personality_count` (a new DMX mode). Any other install failure ends the
