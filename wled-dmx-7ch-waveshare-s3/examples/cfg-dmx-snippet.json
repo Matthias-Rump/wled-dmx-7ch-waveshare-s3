@@ -1,0 +1,23 @@
+{
+  "_comment": "Partial config for POST /json/cfg (patched firmware). Waveshare ESP32-S3-RS485, 30 x WS2812B on GPIO 2, DMX mode 11 at address 1.",
+  "hw": {
+    "led": {
+      "ins": [
+        { "start": 0, "len": 30, "pin": [2], "order": 0, "type": 22, "rev": false, "skip": 0 }
+      ]
+    },
+    "relay": { "pin": 6, "rev": false, "odrain": false }
+  },
+  "if": {
+    "live": {
+      "dmx": {
+        "mode": 11,
+        "addr": 1,
+        "rxPin": 18,
+        "txPin": 17,
+        "inputEnablePin": 21,
+        "dmxInputPort": 2
+      }
+    }
+  }
+}
