@@ -15,6 +15,7 @@ over a **wired DMX cable** on a **Waveshare ESP32-S3-RS485** board.
 | `0002` | **Bug fix:** boot loop if the DMX driver cannot be installed | yes |
 | `0003` | **New DMX mode 11:** Dimmer / Strobe / R / G / B / W / FX (7 channels) | feature |
 | `0004` | Optional diagnostics for wired DMX input in `/json/info` | debugging aid |
+| `0005` | **AudioReactive:** support for the ES7210 microphone ADC (onboard mics of the Waveshare board) | feature |
 
 Details for every patch: [PATCHES.md](PATCHES.md).
 
@@ -46,7 +47,7 @@ In SoundSwitch create a custom fixture with exactly these 7 channels
 
 ## Ready-made firmware
 
-`firmware/WLED-16.0.1-dmx7ch_ESP32-S3_16MB_opi.bin` – all four patches, built from
+`firmware/WLED-16.0.1-dmx7ch_ESP32-S3_16MB_opi.bin` – all five patches plus the AudioReactive usermod, built from
 the WLED `esp32s3dev_16MB_opi` environment (ESP32-S3, 16 MB flash, 8 MB OPI PSRAM),
 e.g. the Waveshare ESP32-S3-RS485 (N16R8). SHA-256 in `firmware/SHA256SUMS.txt`.
 
@@ -84,6 +85,20 @@ The board is poorly documented. This is what worked:
 
 Example config snippet: [examples/cfg-dmx-snippet.json](examples/cfg-dmx-snippet.json).
 
+## Onboard microphones / AudioReactive (patch 0005)
+
+The board has two microphones on an **ES7210** ADC, which stock WLED AudioReactive does not
+support (it needs I2C setup before it sends I2S data). Patch 0005 adds it as mic type **ES7210**.
+
+Settings that work on the Waveshare ESP32-S3-RS485-WLED:
+
+* *Config → Usermods → global I2C pins:* **SDA 15, SCL 14**
+* *AudioReactive:* enabled, type **ES7210**, I2S SD **10**, WS **45**, SCK **9**, MCLK **7**
+* AGC on; adjust *Gain* / *Squelch* to taste
+
+Pins are taken from Waveshare's own example code. The 3.5 mm jack on the board is an **output**
+(speaker / line out), not a line input.
+
 ## Diagnostics (patch 0004)
 
 `http://<wled-ip>/json/info` contains a field `dmxin`, e.g.
@@ -103,7 +118,7 @@ port=2 rx=18 tx=17 en=21 stage=3 conn=1 ok=5072 err=0 timeout=4 lastErr=0 lastSi
 git clone --branch v16.0.1 https://github.com/wled/WLED.git
 cd WLED
 git am /path/to/patches/000*.patch      # or: git apply patches/all-in-one_wled-16.0.1-dmx7ch.patch
-pio run -e esp32s3dev_16MB_opi
+pio run -e esp32s3dev_16MB_opi         # AudioReactive: custom_usermods = audioreactive
 ```
 
 Any ESP32 environment with `-D WLED_ENABLE_DMX_INPUT` works for wired input; the 7-channel

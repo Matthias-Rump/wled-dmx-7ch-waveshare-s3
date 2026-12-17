@@ -26,6 +26,12 @@ Farbkanäle über 0, färbt diese Farbe den Effekt ein.
 * **Neustart-Schleife:** Schlägt der Start des DMX-Treibers fehl, stürzt WLED ab und
   startet alle 3 Sekunden neu. Jetzt läuft WLED dann einfach ohne DMX weiter.
 
+## Mikrofone (Audioreactive)
+
+Die zwei Mikrofone des Boards hängen an einem **ES7210**, den WLED von Haus aus nicht unterstützt.
+Patch 0005 ergänzt ihn als Mikrofontyp **ES7210**. Einstellungen: I²C SDA 15 / SCL 14,
+I2S SD 10, WS 45, SCK 9, MCLK 7. Die Klinkenbuchse ist ein Ausgang, kein Eingang.
+
 ## Waveshare ESP32-S3-RS485
 
 LED-Daten GPIO 2 · RS485 RX 18 / TX 17 / DE-RE 21 (LOW = Empfang) · **GPIO 6 als
@@ -34,7 +40,7 @@ wenn das Board am Ende der DMX-Leitung hängt.
 
 ## Firmware aufspielen
 
-`firmware/WLED-16.0.1-dmx7ch_ESP32-S3_16MB_opi.bin` ist ein App-Image: bei laufendem
+`firmware/WLED-16.0.1-dmx7ch_ESP32-S3_16MB_opi.bin` (alle Patches plus Audioreactive) ist ein App-Image: bei laufendem
 WLED über `http://<IP>/update`, sonst über install.wled.me → Custom. Kein Factory-Image
 im Installer verwenden, sonst Bootschleife.
 

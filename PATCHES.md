@@ -2,7 +2,7 @@
 
 All patches are against WLED **v16.0.1** (commit `29b389d`) and created with
 `git format-patch`. Apply them in order with `git am patches/000*.patch`.
-`patches/all-in-one_wled-16.0.1-dmx7ch.patch` contains all four in one file.
+`patches/all-in-one_wled-16.0.1-dmx7ch.patch` contains all five in one file.
 
 ---
 
@@ -108,3 +108,25 @@ timeouts, last error, last packet size, channels 1–8. Lets you debug wired DMX
 browser. On ESP32-S3 boards with native USB this matters: the USB serial port
 disconnects on every reset, so the boot log with the DMX init messages is hard to
 capture. Not intended for upstream as is.
+
+---
+
+## 0005 – AudioReactive: add ES7210 microphone ADC (dmType 7)
+
+**Files:** `usermods/audioreactive/audio_source.h`, `usermods/audioreactive/audio_reactive.cpp`
+
+The ES7210 (4-channel mic ADC, used e.g. on the Waveshare ESP32-S3-RS485-WLED and
+ESP32-S3-AUDIO-Board) must be configured over I2C before it outputs I2S data, so the
+generic I2S source cannot be used. New class `ES7210Source`:
+
+* starts I2S first (ESP is master, MCLK = 256 × fs), because the ES7210 runs as slave and
+  its DLL needs the clocks,
+* then writes the register sequence from Espressif's `esp_codec_dev` driver (`es7210.c`):
+  slave mode, MIC1 + MIC2 only (standard I2S, no TDM), 24-bit, mic bias 2.87 V,
+  PGA ≈ 30 dB (`ES7210_MIC_GAIN`, overridable),
+* reads MIC1 (left channel),
+* uses WLED's global I2C pins; I2C address 0x40 (`ES7210_ADDR`, overridable).
+
+Selectable as **"ES7210"** (type 7) in the AudioReactive settings.
+Waveshare ESP32-S3-RS485-WLED: SD 10, WS 45, SCK 9, MCLK 7, I2C SDA 15 / SCL 14.
+Verified on hardware: sound processing runs, levels follow ambient sound.
